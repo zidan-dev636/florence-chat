@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A self-hosted AI workspace for chat, agents, research, documents, email, notes, calendar, and local model workflows.
+  A self-hosted AI workspace for chat, agents, research, documents, email, notes, calendar, and local model workflows. base on odysseus.
 </p>
 
 <p align="center">
