@@ -410,7 +410,7 @@ function _initModelPickerDropdown() {
     return _PROVIDER_NAMES[slug] || slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, ' ');
   }
   function _providerGroupKey(m) {
-    if (m && m.category && m.category !== 'local' && m.epName) {
+    if (window._isAdmin === true && m && m.category && m.category !== 'local' && m.epName) {
       return `~endpoint:${m.epName}`;
     }
     return _providerSlug((m && m.mid) || '');
@@ -500,7 +500,7 @@ function _initModelPickerDropdown() {
       // Don't show endpoint name if it matches the model name (local self-hosted)
       const _epDisplay = m.epName && !m.display.toLowerCase().includes(m.epName.toLowerCase().split('/').pop()) ? m.epName : '';
       epSpan.textContent = _epDisplay;
-      row.appendChild(epSpan);
+      if (window._isAdmin === true) row.appendChild(epSpan);
 
       // Inline favorite dot — toggles favorite, never picks the model.
       const favDot = document.createElement('button');
@@ -545,7 +545,7 @@ function _initModelPickerDropdown() {
     if (q) {
       const matches = all.filter(m => {
         const provName = _providerDisplayName(_providerSlug(m.mid)).toLowerCase();
-        return [m.mid, m.display, m.epName, m.providerText, provName]
+        return [m.mid, m.display, ...(window._isAdmin === true ? [m.epName, m.providerText] : []), provName]
           .filter(Boolean).join(' ').toLowerCase().includes(q);
       });
       if (matches.length === 0) _addEmpty('No matching models');

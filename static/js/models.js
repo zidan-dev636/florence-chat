@@ -235,7 +235,7 @@ export async function refreshModels(force = false, opts = {}) {
     if (_cachedItems && _cachedItems.length > 0) {
       _cachedItems.forEach(item => {
         const cat = item.category === 'local' ? 'local' : 'api';
-        const epName = item.endpoint_name || 'Unknown';
+        const epName = window._isAdmin === true ? (item.endpoint_name || 'Unknown') : 'Florence AI';
         const isOffline = !!item.offline;
         if (!groups[cat][epName]) groups[cat][epName] = [];
         if (!extraGroups[cat][epName]) extraGroups[cat][epName] = [];

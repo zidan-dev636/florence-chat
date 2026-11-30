@@ -1446,7 +1446,8 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
       }
       let _userMsgEl = null;
       if (!skipBubble) {
-        _userMsgEl = addMessage('user', userDisplay, null, _pendingAttachInfo ? { attachments: _pendingAttachInfo } : null);
+        const displayAttachments = _pendingRetryMeta?.length ? _pendingRetryMeta : _pendingAttachInfo;
+        _userMsgEl = addMessage('user', userDisplay, null, displayAttachments ? { attachments: displayAttachments } : null);
       }
       _sendPerf.mark('user_bubble_visible');
       messageInput.value = '';
@@ -1507,7 +1508,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
       // slot — even when empty / errored — so the regen ids can't bleed into
       // an unrelated next message if uploadPending() above had thrown.
       if (_pendingRegenAttachments && _pendingRegenAttachments.length) {
-        ids = ids.concat(_pendingRegenAttachments);
+        ids = [...new Set(ids.concat(_pendingRegenAttachments))];
       }
       _pendingRegenAttachments = null;
 
@@ -4866,7 +4867,54 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
    * Resend a user message. Normal resend appends a fresh copy at the end of
    * the current thread; regenerate flows can opt into replacing from here.
    */
+  // Use persisted metadata first, with a fallback for older rendered messages.
+  function readRetryAttachments(el) {
+    const byId = new Map();
+    try {
+      for (const att of JSON.parse(el.dataset.attachments || '[]')) {
+        if (att.id) byId.set(String(att.id), {...att, id: String(att.id)});
+      }
+    } catch (_) {}
+    for (const card of el.querySelectorAll('.attach-image-preview, .attach-card')) {
+      const id = card.dataset.fileId || (card.querySelector('img')?.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_-]+)/)?.[1];
+      if (!id || byId.has(id)) continue;
+      const image = card.classList.contains('attach-image-preview');
+      const name = card.dataset.name || card.querySelector('.attach-image-name, .attach-card-name')?.textContent || id;
+      byId.set(id, {id, name, mime: image ? 'image/unknown' : ''});
+    }
+    return [...byId.values()];
+  }
+
+  let _retryBusy = false;
+  function canRetry() {
+    if (_retryBusy || _sendInFlight || isStreaming || fileHandlerModule.getPendingCount() || uiModule.el('message').value.trim()) {
+      uiModule.showError('Finish the current request or clear the composer before retrying.');
+      return false;
+    }
+    if (window.compareModule?.isActive?.() || window.groupModule?.isActive?.()) {
+      uiModule.showError('Retry is available in normal chat mode.');
+      return false;
+    }
+    return true;
+  }
+
+  async function submitRetry(text, attachments) {
+    _pendingRegenAttachments = attachments.map(att => att.id);
+    _pendingRetryMeta = attachments;
+    uiModule.el('message').value = text;
+    try {
+      // Use the normal chat request directly; an empty composer must not
+      // trigger the dual-purpose New Chat / microphone button.
+      await handleChatSubmit({preventDefault() {}});
+    } finally {
+      _pendingRegenAttachments = null;
+      _pendingRetryMeta = null;
+      _hideUserBubble = false;
+    }
+  }
+
   export async function resendUserMessage(userMsgElement, opts = {}) {
+    if (!canRetry()) return;
     const replaceFromHere = Boolean(opts && opts.replaceFromHere);
     const box = document.getElementById('chat-history');
     const allMsgs = Array.from(box.querySelectorAll('.msg'));
@@ -4884,14 +4932,11 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
     // Collect file_ids attached to this user message so the resend re-carries
     // the photos / docs (and the chat handler picks up the user-edited OCR
     // text cached server-side under those file ids).
-    const _attachEls = userMsgElement.querySelectorAll('[data-file-id]');
-    let _ids = Array.from(_attachEls).map(el => el.dataset.fileId).filter(Boolean);
-    if (!_ids.length) {
-      const _imgs = userMsgElement.querySelectorAll('.attach-image-preview img, .attach-card img');
-      for (const _im of _imgs) {
-        const _m = (_im.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_\-]+)/);
-        if (_m && _m[1] && !_ids.includes(_m[1])) _ids.push(_m[1]);
-      }
+    const _retryMeta = readRetryAttachments(userMsgElement);
+    const _ids = _retryMeta.map(att => att.id);
+    if (userMsgElement.querySelector('.attach-cards') && !_ids.length) {
+      uiModule.showError('Original attachments are not available yet. Reload the chat or upload them again.');
+      return;
     }
 
     // Rescue: legacy bubbles may have stored the filename as the message
@@ -4913,6 +4958,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
     const sessionId = sessionModule.getCurrentSessionId();
     if (!sessionId) return;
 
+    _retryBusy = true;
     try {
       if (replaceFromHere) {
         // Regenerate flows intentionally trim history to this point before
@@ -4935,20 +4981,15 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
         }
         _hideUserBubble = true;
       }
-      _pendingRegenAttachments = _ids;
-
-      // Resubmit
-      const messageInput = uiModule.el('message');
-      messageInput.value = text;
-      const submitBtn = document.querySelector('.send-btn');
-      if (submitBtn) submitBtn.click();
+      await submitRetry(text, _retryMeta);
     } catch (err) {
       console.error('Resend failed:', err);
       if (uiModule) uiModule.showError('Resend failed: ' + err.message);
-    }
+    } finally { _retryBusy = false; }
   }
 
   export async function regenerateFrom(aiMsgElement) {
+    if (!canRetry()) return;
     const box = document.getElementById('chat-history');
     const allMsgs = Array.from(box.querySelectorAll('.msg'));
     const aiIndex = allMsgs.indexOf(aiMsgElement);
@@ -4982,21 +5023,12 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
     // regenerated send re-uses them. Without this the AI is regenerated on
     // text alone — photos (and the user-edited OCR text cached server-side
     // under that file_id) would be silently dropped.
-    const _attachEls = userMsgEl ? userMsgEl.querySelectorAll('[data-file-id]') : [];
-    let _regenIds = Array.from(_attachEls).map(el => el.dataset.fileId).filter(Boolean);
-    // Fallback for bubbles rendered before the data-file-id stamp landed:
-    // sniff the file id straight out of any `.attach-image-preview img`
-    // src URLs (matches /api/upload/<id>). Otherwise an older bubble would
-    // regen with zero attachments and the photo would be lost from the
-    // resulting message even though the file still exists on disk.
-    if (!_regenIds.length && userMsgEl) {
-      const _imgs = userMsgEl.querySelectorAll('.attach-image-preview img, .attach-card img');
-      for (const _im of _imgs) {
-        const _m = (_im.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_\-]+)/);
-        if (_m && _m[1] && !_regenIds.includes(_m[1])) _regenIds.push(_m[1]);
-      }
+    const _retryMeta = readRetryAttachments(userMsgEl);
+    const _regenIds = _retryMeta.map(att => att.id);
+    if (userMsgEl.querySelector('.attach-cards') && !_regenIds.length) {
+      uiModule.showError('Original attachments are not available yet. Reload the chat or upload them again.');
+      return;
     }
-    _pendingRegenAttachments = _regenIds;
 
     // Rescue: earlier-version regens (before the dataset.raw fix) stored the
     // photo's filename as the user-message content. On a follow-up regen,
@@ -5005,7 +5037,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
     // an image file". If userText is just a bare image filename and we have
     // attachments, drop it so the OCR text (or the image bytes for vision
     // models) is what the model actually sees.
-    if (userText && _pendingRegenAttachments.length &&
+    if (userText && _regenIds.length &&
         /^[^\n\r]{1,200}\.(png|jpe?g|gif|webp|svg|bmp|heic|heif)$/i.test(userText.trim())) {
       userText = '';
     }
@@ -5013,7 +5045,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
     // A photo-only message has empty user text — regen must still proceed,
     // because the attachments themselves are the message. Bail only if there
     // is no text AND no attachments to send.
-    if (!userText && !_pendingRegenAttachments.length) {
+    if (!userText && !_regenIds.length) {
       if (uiModule) uiModule.showError('Nothing to regenerate — the user message has no text and no attachments');
       return;
     }
@@ -5033,6 +5065,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
 
     const keepCount = userIndex;
 
+    _retryBusy = true;
     try {
       await fetch(`${API_BASE}/api/session/${sessionId}/truncate`, {
         method: 'POST',
@@ -5051,15 +5084,12 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
       aiMsgElement.remove();
 
       _hideUserBubble = true;
-      const messageInput = uiModule.el('message');
-      messageInput.value = userText;
-      const submitBtn = document.querySelector('.send-btn');
-      if (submitBtn) submitBtn.click();
+      await submitRetry(userText, _retryMeta);
 
     } catch (err) {
       console.error('Regenerate failed:', err);
       if (uiModule) uiModule.showError('Regenerate failed: ' + err.message);
-    }
+    } finally { _retryBusy = false; }
   }
 
   // Pending variants from a regeneration — transferred to new streaming element
@@ -5068,6 +5098,7 @@ import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArr
   // File-ids carried over from the original user message during a regen, so
   // photos / OCR overrides survive into the new send. Consumed once.
   let _pendingRegenAttachments = null;
+  let _pendingRetryMeta = null;
 
   /**
    * Called after streaming completes to attach variant navigation if this was a regen.

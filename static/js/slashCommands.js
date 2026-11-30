@@ -1519,7 +1519,7 @@ async function _cmdModels(args, ctx) {
   const data = await res.json();
   let lines = [];
   (data.items || []).forEach(ep => {
-    lines.push(`<b>${ctx.esc(ep.endpoint_name || ep.url)}</b>`);
+    lines.push(`<b>${ctx.esc(window._isAdmin === true ? (ep.endpoint_name || ep.url) : "Florence AI")}</b>`);
     (ep.models || []).forEach(m => lines.push(`  ${ctx.esc(m)}`));
   });
   slashReply(`<pre>${lines.join('\n') || 'No models found'}</pre>`);

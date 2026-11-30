@@ -225,6 +225,7 @@ export function buildAttachCards(attachments) {
 // refresh, because the bubble is rendered before the upload assigns ids.
 export function updateMessageAttachments(msgWrap, attachments) {
   if (!msgWrap || !attachments?.length) return;
+  msgWrap.dataset.attachments = JSON.stringify(attachments);
   const body = msgWrap.querySelector('.body') || msgWrap;
   const existing = body.querySelector('.attach-cards');
   const fresh = buildAttachCards(attachments);
@@ -2520,6 +2521,7 @@ export function addMessage(role, content, modelName, metadata) {
     // ALL user messages (not just ones with attachment metadata) so it rebuilds
     // from the stored text even after a browser restart drops the cached attachments.
     const attachments = metadata?.attachments;
+    if (attachments?.length) wrap.dataset.attachments = JSON.stringify(attachments);
     const _visionBlocks = [];
     if (role === 'user') {
       text = text.replace(
